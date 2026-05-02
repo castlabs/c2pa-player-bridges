@@ -38,6 +38,15 @@ export class C2paManifestHelper {
     }
 
     /**
+     * Returns the underlying c2pa-web ManifestStore for consumers that
+     * need the raw store shape (e.g. external React UIs rendering the
+     * full validation_results / identity_validations).
+     */
+    getStore (): ManifestStore {
+        return this.store
+    }
+
+    /**
      * Checks if the result contains a valid manifest store (i.e., a signature exists).
      */
     containsSignature (): boolean {
