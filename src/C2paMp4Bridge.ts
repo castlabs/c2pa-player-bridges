@@ -26,7 +26,16 @@ export class C2paMp4Bridge extends AbstractC2PABridge {
     }
 
     override getTamperedWithIntervals (): Interval[] {
-        // returns max length to match api
+        // Single-file MP4 has no per-fragment tamper detection. Report
+        // a tampered span over the entire timeline if and only if the
+        // manifest reader indicates the asset's validation FAILED.
+        // When the manifest is missing entirely, or validates cleanly,
+        // return an empty list — otherwise the timeline overlay would
+        // render a misleading red bar across every signed-and-Trusted
+        // asset.
+        if (!this.#manifestReader) return []
+        if (!this.#manifestReader.containsSignature()) return []
+        if (this.#manifestReader.isValid()) return []
         return [new Interval(0, Number.MAX_SAFE_INTEGER)]
     }
 
@@ -39,7 +48,14 @@ export class C2paMp4Bridge extends AbstractC2PABridge {
             const mp4blob = await fetch(this.#url)
             const blob = await mp4blob.blob()
 
-            const c2paResult = await this.c2pa?.reader.fromBlob(blob.type, blob)
+            // Pass trust settings per-call so the wasm-side validator
+            // actually consults user_anchors / trust_anchors. See
+            // C2paShakaBridge for the same workaround.
+            const c2paResult = await this.c2pa?.reader.fromBlob(
+                blob.type,
+                blob,
+                this.c2paTookitSettings ?? undefined,
+            )
             if (!c2paResult) { throw new Error('No c2pa data found') }
 
             const store = await c2paResult.manifestStore()

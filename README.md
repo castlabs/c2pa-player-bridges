@@ -1,129 +1,87 @@
-# @nettrek/c2pa-hls-bridge
+# @stardustproof/c2pa-bridges
 
-A lightweight integration layer that connects **C2PA WebAssembly verification** with **HLS.js** at fragment-level.  
-It enables real-time validation of signed media segments using C2PA manifests while streaming via HLS.    
+Player-agnostic C2PA validation bridges for **hls.js**, **Shaka Player**,
+and plain **MP4** video. Forked from
+[`@nettrek/c2pa-hls-bridge`](https://github.com/ARD-C2PA-SAMPLES/C2PA-hls.js-validation)
+(MIT, by netTrek GmbH & Co. KG / Westdeutscher Rundfunk Koeln).
 
----
+## What this fork adds vs upstream
 
-Demo: [0.1.0 build](https://clients.nettrek.de/wdr/c2pa-hls-bridge/0.1.0/)
+- **`C2paShakaBridge`** — DASH + HLS via Shaka Player's response-filter
+  API, including init+media segment routing and per-fragment time
+  mapping via `context.segment.getStartTime()` / `getEndTime()` (with
+  a synthetic-ordinal fallback for the first-HLS-segment edge case).
+- **Shape B trust anchors** — `C2PAConfig` exposes
+  `userTrustAnchors`, `systemTrustAnchors`, `trustConfig`, and
+  `allowedList`. Operator-supplied PEMs go into c2pa-rs's
+  `user_anchors` slot; the C2PA conformance bundle (when supplied)
+  goes into the system `trust_anchors` slot. Verifier produces
+  `signing certificate trusted, found in User trust anchors`.
+- **Per-call settings plumbing** — bridges pass settings on every
+  `c2pa.reader.fromBlob[Fragment]` call. Required because
+  `c2pa-wasm/src/wasm_reader.rs::from_stream_fragment` only consults
+  thread-local SETTINGS when an explicit Context is built.
+- **`initC2PA` retry-without-trust** — when a trust-list URL 503s,
+  retries `createC2pa` once with `settings: undefined` so the player
+  still renders.
+- **Public `C2paManifestHelper.getStore()`** accessor for external
+  UIs that need the raw `ManifestStore` shape.
+- **`C2paMp4Bridge.getTamperedWithIntervals()`** correctly returns
+  `[]` for valid manifests (vs the upstream stub that returned a
+  full-timeline interval).
+- WASM dependency repointed to `@stardustproof/c2pa-{web,types}`,
+  our fork of c2pa-js v2 carrying 8 c2pa-rs CAWG-identity-assertion
+  patches.
 
----
+## Repo layout
 
-## Features
+This is the upstream-PR-eligible standalone fork. Day-to-day
+development of these bridges happens in the
+[`stardustproof-c2pa-player`](https://github.com/mstattma/stardustproof-c2pa-player)
+workspace under `packages/c2pa-bridges/`. Changes are mirrored here
+for upstream contribution and eventual npm publication.
 
-- ✅ Intercepts fragment loading in HLS.js
-- ✅ Extracts raw fragment bytes and validates them via `@contentauth/c2pa-web` (WASM)
-- ✅ Maintains a time-code mapped interval tree for quick C2PA lookups
-- ✅ Detects tampering, AI-generated content, missing signatures
-- ✅ Exposes a minimal, high-level API (`C2paHlsBridge`)
+Branches:
 
----
+- `main` — verbatim mirror of upstream
+  [`ARD-C2PA-SAMPLES/C2PA-hls.js-validation`](https://github.com/ARD-C2PA-SAMPLES/C2PA-hls.js-validation)
+  `main`. Used as the base for upstream PR branches.
+- `stardustproof/main` — the Stardustproof flavor: full bridges
+  with Shaka adapter, Shape B trust, scope renamed to
+  `@stardustproof/`. The intended publish source for
+  `@stardustproof/c2pa-bridges`.
+- `feat/*` — upstream PR candidates, branched off `main` (not
+  `stardustproof/main`) so diffs against upstream stay clean.
 
-## Installation
+## Trust list semantics (Shape B)
 
-### From npm
-```bash
-npm install @nettrek/c2pa-hls-bridge
-```
+Operator-supplied CAs go into c2pa-rs's `user_anchors` slot. The
+C2PA conformance bundle (CAI) goes into the system `trust_anchors`
+slot. The verifier consults `trust_anchors` first; on miss, falls
+through to `user_anchors`. The result distinguishes
+`TrustAnchorType::System` vs `TrustAnchorType::User` in the
+explanation string.
 
-### Local install (for development)
-```bash
-npm install ../path/to/dist
-```
+`systemTrustAnchors` defaults to undefined because the canonical
+`https://contentcredentials.org/trust/anchors.pem` URL does not
+serve CORS headers and cannot be fetched from a browser context.
+Consumers who want the CAI bundle must proxy it same-origin and
+pass the proxy URL.
 
-### Build the library (local development)
-```bash
-npm install
-npm run build
-```
+c2pa-web URL gotcha: `settingsToWasmJson`'s `isUrl` helper checks
+`str.startsWith("http")`. Relative paths silently pass through to
+the wasm parser as inline PEM, fail the parser, and result in an
+empty trust list. Pass absolute URLs (e.g.
+`${window.location.origin}/api/certs/ca/bundle`) OR inline PEM
+strings.
 
-## Usage
+## License
 
-### Minimal example
-```typescript
-import Hls from "hls.js";
-import { C2paHlsBridge } from "@nettrek/c2pa-hls-bridge";
-
-const video = document.querySelector("video");
-const hls = new Hls();
-
-const bridge = new C2paHlsBridge({ enableTrustListVerification: false }, hls);
-
-hls.on(Hls.Events.MEDIA_ATTACHED, () => {
-  hls.loadSource("https://example.com/master.m3u8");
-});
-
-hls.attachMedia(video);
-
-video.addEventListener("timeupdate", () => {
-  const reader = bridge.getC2PAMetaByTimeCode(video.currentTime);
-  if (!reader) return;
-
-  reader.containsSignature();
-  reader.isValid();
-  reader.containsAIGeneratedContent();
-  reader.getValidationErrors();
-});
-```
-
-### API
-
-#### C2paHlsBridge
-```typescript
-class C2paHlsBridge {
-  constructor(config: C2PAConfig, hls: HlsInstance)
-
-  getC2PAMetaByTimeCode(timeCode: number): C2paManifestHelper | null
-  getTamperedWithIntervals(): Interval[]
-  libReady(): boolean
-  dispose(): void
-}
-```
-
-- `constructor(config: C2PAConfig, hls: HlsInstance)` - Creates a new `C2paHlsBridge` instance for the given HLS.js instance.
-- `getC2PAMetaByTimeCode(time: number)` - Returns a `C2paManifestHelper` for the active segment at the given playback time. The ManifestHelper exposes methods for validating the segment and retrieving metadata.
-- `getTamperedWithIntervals()` - Returns an array of intervals that have been tampered with.
-- `libReady()` - Returns `true` if the C2PA WebAssembly library is ready.
-- `dispose()` - Disposes the `C2paHlsBridge` instance.
-
-#### C2PAConfig
-```typescript
-interface C2PAConfig {
-    enableTrustListVerification: boolean;
-}
-```
-- `enableTrustListVerification` - Enables or disables trust list verification (requires network access)
-
-#### C2paManifestHelper
-```typescript
-class C2paManifestHelper {
-    containsSignature(): boolean
-    isValid(): boolean
-    containsAIGeneratedContent(): boolean
-    getValidationErrors(): ValidationStatus[]
-    getManifestMap(): Record<string, Manifest>
-    getActiveManifest(): Manifest | null
-    getCustomMetadata (identifier: string, manifest?: Manifest): any | null
-    getItem (item: C2paFormatedItemType): string | boolean
-    toString(): string
-```
-
-- `containsSignature()` – Returns true if a valid manifest/signature is present.
-- `isValid()` – Indicates whether the manifest passes validation without errors.
-- `containsAIGeneratedContent()` – Detects if any manifest indicates AI-generated content.
-- `getValidationErrors()` – Returns an array of validation errors if present.
-- `getManifestMap()` – Returns the full set of manifests indexed by manifest ID.
-- `getActiveManifest()` – Returns the currently active manifest or null.
-- `getCustomMetadata(identifier, manifest?)` – Retrieves custom assertion data by identifier. If no manifest is provided, the active manifest is used.
-- `getItem(type: C2paFormatedItemType)` – Returns a formatted human-readable value (enum one of C2paFormatedItemType - issuer, date, status).
-- `toString()` – Returns a pretty-printed JSON representation of the full manifest store (recursion-safe)
-
-## References
-- [C2PA Specification]
-- [HLS.js Documentation]
-
-[C2PA Specification]: https://c2pa.org/specifications/
-[HLS.js Documentation]: https://github.com/video-dev/hls.js/
+MIT. See [LICENSE](LICENSE) for full attribution to upstream
+sources.
 
 ## Supporters
-- This Opensource Repo is being supported by Westdeutscher Rundfunk, CCAV (Competence Center Audio and Video).
+
+The original `@nettrek/c2pa-hls-bridge` is supported by
+Westdeutscher Rundfunk, CCAV (Competence Center Audio and Video).
+This fork is maintained by Stardustproof contributors.

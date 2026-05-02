@@ -5,15 +5,55 @@
  * This source code is part of the C2PA-HLS integration library.
  */
 
-import { type C2paSdk, createC2pa, type Settings } from '@contentauth/c2pa-web'
+import { type C2paSdk, createC2pa, type Settings } from '@stardustproof/c2pa-web'
 import { type Interval } from '@flatten-js/interval-tree'
 import { type C2paManifestHelper } from './C2paManifestHelper'
 import { type NamedLogger, withNamedLogger } from './utils/NamedLogger'
 
-import wasmAssetUrl from '@contentauth/c2pa-web/resources/c2pa.wasm'
+import wasmAssetUrl from '@stardustproof/c2pa-web/resources/c2pa.wasm'
 
 export interface C2PAConfig {
     enableTrustListVerification: boolean
+    /**
+     * Operator-added user trust anchors. URL string, inline PEM string,
+     * or array of either. Mapped into c2pa-web's
+     * ``Settings.trust.userAnchors`` AND ``Settings.cawgTrust.userAnchors``.
+     *
+     * Successful chains via this list show
+     * ``signing certificate trusted, found in User trust anchors`` in
+     * ``validation_results`` (vs the ``... in System trust anchors``
+     * variant for chains that match a system anchor).
+     *
+     * Only consulted when ``enableTrustListVerification`` is true.
+     */
+    userTrustAnchors?: string | string[]
+    /**
+     * System trust anchors (the C2PA conformance bundle slot). URL,
+     * inline PEM, or array. Mapped into ``Settings.trust.trustAnchors``
+     * AND ``Settings.cawgTrust.trustAnchors``.
+     *
+     * **Defaults to undefined** because the canonical C2PA conformance
+     * URL ``https://contentcredentials.org/trust/anchors.pem`` is not
+     * served with CORS headers and therefore cannot be fetched from a
+     * browser context. Consumers who want those anchors must proxy
+     * them same-origin (e.g. ``/api/cai-trust/anchors.pem``) and pass
+     * the proxy URL here.
+     *
+     * When undefined, only ``userTrustAnchors`` is consulted; the
+     * system slot is empty. Successful chains all show
+     * ``... found in User trust anchors``.
+     */
+    systemTrustAnchors?: string | string[]
+    /**
+     * Optional EKU OID list URL/inline content for ``trust.trustConfig``.
+     * Same CORS considerations as ``systemTrustAnchors``.
+     */
+    trustConfig?: string | string[]
+    /**
+     * Optional explicitly-allowed end-entity cert list (URL or inline,
+     * or array). Mapped to ``trust.allowedList``.
+     */
+    allowedList?: string | string[]
 }
 
 export interface C2paBridge {
@@ -79,43 +119,41 @@ export class AbstractC2PABridge implements NamedLogger, C2paBridge {
     }
 
     /**
-     * Fetches a trust-related resource file from the Content Credentials trust store.
+     * Builds a c2pa-web `Settings` object from the bridge config's
+     * trust knobs. Shape B per c2pa-rs semantics (system + user slots
+     * are distinct; verifier consults system first, falls through to
+     * user, returns `TrustAnchorType::System` or
+     * `TrustAnchorType::User`).
      *
-     * @param file - The name of the file to load (e.g., 'anchors.pem', 'allowed.sha256.txt').
-     * @returns A promise resolving to the content of the requested file as a string.
+     * Both ``systemTrustAnchors`` and ``userTrustAnchors`` are
+     * optional; whichever is provided is plumbed into the
+     * corresponding slot for both ``[trust]`` and ``[cawg_trust]``.
+     *
+     * c2pa-web resolves URLs at SDK init time (see
+     * `settingsToWasmJson`); inline PEM strings pass through. URL
+     * fetches happen via browser ``fetch()`` so the URL must be
+     * same-origin or CORS-permitting (see C2PAConfig docs).
      */
-    private async loadTrustResource (file: string): Promise<string> {
-        const res = await fetch(`https://contentcredentials.org/trust/${file}`)
+    private getToolkitSettings (): Settings {
+        const userAnchors = this.config.userTrustAnchors
+        const trustAnchors = this.config.systemTrustAnchors
+        const allowedList = this.config.allowedList
+        const trustConfig = this.config.trustConfig
 
-        return await res.text()
-    }
+        const trustBlock: Settings['trust'] = {}
+        if (trustAnchors !== undefined) trustBlock.trustAnchors = trustAnchors
+        if (userAnchors !== undefined) trustBlock.userAnchors = userAnchors
+        if (allowedList !== undefined) trustBlock.allowedList = allowedList
+        if (trustConfig !== undefined) trustBlock.trustConfig = trustConfig
 
-    /**
-     * Loads all required trust configuration resources in parallel and
-     * constructs a `ToolkitSettings` object for trust verification.
-     *
-     * Downloads:
-     * - `anchors.pem`: Trust anchor certificates
-     * - `allowed.sha256.txt`: Hashes of allowed content
-     * - `store.cfg`: Trust store configuration
-     *
-     * @returns A promise that resolves to a fully populated `ToolkitSettings` object
-     *          used for C2PA signature verification.
-     */
-    private async getToolkitSettings (): Promise<Settings> {
-        const [trustAnchors, allowedList, trustConfig] = await Promise.all(
-            ['anchors.pem', 'allowed.sha256.txt', 'store.cfg'].map(this.loadTrustResource)
-        )
+        const cawgTrustBlock: Settings['cawgTrust'] = {}
+        if (trustAnchors !== undefined) cawgTrustBlock.trustAnchors = trustAnchors
+        if (userAnchors !== undefined) cawgTrustBlock.userAnchors = userAnchors
 
         return {
-            trust: {
-                trustConfig,
-                trustAnchors,
-                allowedList
-            },
-            verify: {
-                verifyTrust: true
-            }
+            trust: trustBlock,
+            cawgTrust: cawgTrustBlock,
+            verify: { verifyTrust: true },
         }
     }
 
@@ -128,13 +166,37 @@ export class AbstractC2PABridge implements NamedLogger, C2paBridge {
     private initC2PA (): void {
         // eslint-disable-next-line no-restricted-globals
         setTimeout(async () => {
-            try {
-                if (this.config.enableTrustListVerification) {
-                    this.c2paTookitSettings = await this.getToolkitSettings()
-                }
-                this.c2pa = await createC2pa({ wasmSrc: wasmAssetUrl, settings: this.c2paTookitSettings ?? undefined })
+            if (this.config.enableTrustListVerification) {
+                this.c2paTookitSettings = this.getToolkitSettings()
+            }
 
+            // First attempt: full settings (incl. trust anchors). When
+            // an upstream trust-list URL 503s (e.g. the operator's
+            // own /api/certs/ca/bundle endpoint while the keystore is
+            // down), c2pa-web's settingsToWasmJson rejects and
+            // createC2pa throws. Fall back to a no-trust init so the
+            // player still renders + plays — verdicts will simply
+            // resolve to `untrusted` for the session.
+            try {
+                this.c2pa = await createC2pa({
+                    wasmSrc: wasmAssetUrl,
+                    settings: this.c2paTookitSettings ?? undefined,
+                })
                 this.log('C2PA runtime initialized', this.c2paTookitSettings)
+                this.onRuntimeReady()
+                return
+            } catch (err) {
+                this.warn(
+                    'C2PA runtime init with trust settings failed; ' +
+                        'retrying without trust verification:',
+                    err,
+                )
+            }
+
+            try {
+                this.c2paTookitSettings = null
+                this.c2pa = await createC2pa({ wasmSrc: wasmAssetUrl })
+                this.log('C2PA runtime initialized (no trust settings)')
                 this.onRuntimeReady()
             } catch (err) {
                 this.error('Failed to initialize c2pa:', err)

@@ -195,7 +195,13 @@ export class C2paHlsBridge extends AbstractC2PABridge {
         this.log(`[${levelKey}] Validating segment ${fragment.sn}`)
 
         const fragmentBlob = new Blob([fragment.data], { type: 'video/mp4' })
-        const manifestInfo = await this.c2pa.reader.fromBlobFragment(entry.initSegmentData.type, entry.initSegmentData, fragmentBlob)
+        // Per-call trust settings: see C2paShakaBridge.
+        const manifestInfo = await this.c2pa.reader.fromBlobFragment(
+            entry.initSegmentData.type,
+            entry.initSegmentData,
+            fragmentBlob,
+            this.c2paTookitSettings ?? undefined,
+        )
         if (!manifestInfo) {
             this.warn(`[${levelKey}] No manifest data found for segment ${fragment.sn}.`)
             return
