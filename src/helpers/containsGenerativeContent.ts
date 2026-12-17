@@ -2,7 +2,7 @@
  * Helper functions to test if the manifest contains any generative AI indicators
  */
 
-import type { Manifest, ManifestAssertion } from '@contentauth/c2pa-web'
+import type { Manifest, ManifestAssertion } from '@stardustproof/c2pa-web'
 
 // --- Constants & helpers ---
 

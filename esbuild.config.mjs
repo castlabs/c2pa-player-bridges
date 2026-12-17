@@ -1,8 +1,7 @@
-import {build} from "esbuild";
-import {copyFileSync, mkdirSync} from "node:fs";
+import { build } from "esbuild";
 import wasmUrlLiteralPlugin from "./utils/wasm-url-literal.plugin.mjs";
 
-// build library
+// Build library
 await build({
     entryPoints: ["src/index.ts"],
     bundle: true,
@@ -12,13 +11,15 @@ await build({
     outdir: "dist",
     sourcemap: true,
     assetNames: "assets/[name]-[hash]",
-    plugins: [wasmUrlLiteralPlugin({
-        outDir: "dist",
-        outSub: "resources"
-    })],
+    plugins: [
+        wasmUrlLiteralPlugin({
+            outDir: "dist",
+            outSub: "resources",
+        }),
+    ],
 });
 
-// build common helpers separately
+// Build common helpers separately
 await build({
     entryPoints: ["src/helpers/index.ts"],
     bundle: true,
@@ -30,6 +31,4 @@ await build({
     assetNames: "assets/[name]-[hash]",
 });
 
-copyFileSync("demo/index.html", "dist/index.html");
-
-console.log("✓ Build done. Open demo via: npm run preview");
+console.log("✓ Build done.");

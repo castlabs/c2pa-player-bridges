@@ -1,7 +1,15 @@
 MIT License
 
 (c) 2025 netTrek GmbH & Co. KG
-(C) 2025 Westdeutscher Rundfunk Koeln
+(c) 2025 Westdeutscher Rundfunk Koeln
+(c) 2026 Stardustproof contributors
+
+Original work `@nettrek/c2pa-hls-bridge` by netTrek GmbH & Co. KG and
+Westdeutscher Rundfunk Koeln, licensed under the MIT License. See the
+upstream repository at
+https://github.com/ARD-C2PA-SAMPLES/C2PA-hls.js-validation. This package
+is a fork that adds a Shaka Player bridge and repoints the WASM
+dependency at the @stardustproof/ scope.
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
