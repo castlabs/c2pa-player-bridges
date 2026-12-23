@@ -24,8 +24,10 @@ contributor, answer the review's findings in their threads as usual.
 
 `main` is an exact mirror of ARD-C2PA-SAMPLES/C2PA-hls.js-validation `main`;
 update it only by fast-forwarding to upstream. `stardustproof/main` is the
-default branch: upstream's code plus castlabs' own files and changes (this
-file, `CLAUDE.md`, `REVIEW.md` and `.github/percival.yml`). Merge `main`
-into `stardustproof/main` with a merge commit (never a squash) after each
-mirror update, and at least monthly. Keep conflict resolutions reviewable:
-resolve them in the merge commit and describe each one in the PR.
+default branch: upstream's code plus castlabs' own files and changes (the
+bridge code changes under `src/`, the build and package files, `LICENSE`,
+`README.md`, this file, `CLAUDE.md`, `REVIEW.md` and
+`.github/percival.yml`). Merge `main` into `stardustproof/main` with a merge
+commit (never a squash) after each mirror update, and at least monthly. Keep
+conflict resolutions reviewable: resolve them in the merge commit and
+describe each one in the PR.
